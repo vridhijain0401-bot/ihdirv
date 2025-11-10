@@ -1,0 +1,363 @@
+
+import React, { useState, useCallback } from 'react';
+import Header from './components/Header';
+import ConversationInput from './components/ConversationInput';
+import OutputDisplay from './components/OutputDisplay';
+import Scheduler from './components/Scheduler';
+import LandingPage from './components/LandingPage';
+import Auth from './components/Auth';
+import PatientDemographics from './components/PatientDemographics';
+import AdminPortal from './components/AdminPortal';
+import { generateContentFromConversation } from './services/geminiService';
+import type { GeneratedContent, Appointment, Feedback, Patient, Task } from './types';
+import { StethoscopeIcon, CalendarIcon, CogIcon } from './components/Icons';
+
+const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+const ALL_TIME_SLOTS = Array.from({ length: 12 }, (_, i) => i + 8).flatMap(h => {
+    const hour12 = h > 12 ? h - 12 : (h === 0 ? 12 : h);
+    const ampm = h >= 12 ? 'PM' : 'AM';
+    return [`${String(hour12).padStart(2, '0')}:00 ${ampm}`];
+});
+
+const initialAvailability = () => {
+    const avail: { [key: string]: boolean } = {};
+    DAYS.forEach(day => {
+        ALL_TIME_SLOTS.forEach(time => {
+            avail[`${day}-${time}`] = true;
+        });
+    });
+    avail['Monday-12:00 PM'] = false;
+    avail['Wednesday-02:00 PM'] = false;
+    avail['Friday-05:00 PM'] = false;
+    return avail;
+};
+
+// Mock patient database
+const mockPatients: Patient[] = [
+    { fullName: 'R. Sharma', dob: '1985-05-15', gender: 'Male', contact: '9876543210' },
+    { fullName: 'A. Gupta', dob: '1992-11-20', gender: 'Female', contact: '8765432109' },
+    { fullName: 'S. Patel', dob: '1978-02-10', gender: 'Male', contact: '7654321098' },
+    { fullName: 'P. Verma', dob: '2001-08-30', gender: 'Female', contact: '6543210987' },
+];
+
+
+function App() {
+  const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const [generatedContent, setGeneratedContent] = useState<GeneratedContent | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+  const [language, setLanguage] = useState<string>('English');
+  const [appointments, setAppointments] = useState<Appointment[]>([
+    { day: 'Monday', time: '10:00 AM', patientName: 'R. Sharma', recurring: 'weekly' }
+  ]);
+  const [feedback, setFeedback] = useState<Feedback[]>([
+    { patientName: 'R. Sharma', rating: 5, comments: 'The instructions were very clear and easy to follow. Feeling much better now!', date: new Date().toISOString() },
+    { patientName: 'A. Gupta', rating: 4, comments: 'Helpful summary.', date: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString() }
+  ]);
+  const [activeView, setActiveView] = useState<'copilot' | 'scheduler' | 'admin'>('copilot');
+  const [currentPatient, setCurrentPatient] = useState<Patient | null>(null);
+  const [allPatients, setAllPatients] = useState<Patient[]>(mockPatients);
+  const [tasks, setTasks] = useState<Task[]>([
+      { id: 'task-1', title: 'Follow up with R. Sharma', description: 'Check on medication side effects.', assignedTo: 'Nurse Rajesh', dueDate: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().split('T')[0], status: 'To Do' },
+      { id: 'task-2', title: 'Prepare monthly report', description: 'Compile patient feedback and appointment stats.', assignedTo: 'Receptionist Priya', dueDate: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString().split('T')[0], status: 'In Progress' },
+      { id: 'task-3', title: 'Order new supplies', description: 'Restock gloves and masks.', assignedTo: 'Dr. Aruna', dueDate: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString().split('T')[0], status: 'Completed' },
+  ]);
+
+
+  // Scheduler and Availability State
+  const [availability, setAvailability] = useState<{ [key: string]: boolean }>(initialAvailability());
+  const [workingDays, setWorkingDays] = useState({ Monday: true, Tuesday: true, Wednesday: true, Thursday: true, Friday: true });
+  const [startTime, setStartTime] = useState('09:00 AM');
+  const [endTime, setEndTime] = useState('05:00 PM');
+
+  const handleSavePatient = useCallback((patient: Patient) => {
+    setCurrentPatient(patient);
+    setAllPatients(prev => {
+        const existingPatientIndex = prev.findIndex(p => p.fullName.toLowerCase() === patient.fullName.toLowerCase());
+        if (existingPatientIndex > -1) {
+            const updatedPatients = [...prev];
+            updatedPatients[existingPatientIndex] = patient;
+            return updatedPatients;
+        }
+        return [...prev, patient];
+    });
+  }, []);
+
+  const handleLogin = useCallback((email, password) => {
+    console.log("Logging in with:", email);
+    setIsLoggedIn(true);
+  }, []);
+
+  const handleRegister = useCallback((email, password) => {
+    console.log("Registering with:", email);
+    setIsLoggedIn(true);
+  }, []);
+
+  const handleLogout = useCallback(() => {
+    setIsLoggedIn(false);
+  }, []);
+
+  const handleGenerate = useCallback(async (conversation: string) => {
+    if (!conversation.trim()) return;
+    setIsLoading(true);
+    setError(null);
+    setGeneratedContent(null);
+
+    try {
+      const result = await generateContentFromConversation(conversation, language);
+      setGeneratedContent(result);
+    } catch (e: any) {
+      setError(e.message || "An unexpected error occurred.");
+    } finally {
+      setIsLoading(false);
+    }
+  }, [language]);
+
+  const handleBookAppointment = useCallback((details: { day: string; time: string; patientName: string; recurring: 'none' | 'daily' | 'weekly' | 'monthly' }) => {
+    const { day, time, patientName, recurring } = details;
+    
+    const appointmentsMap = new Map<string, Appointment>();
+    appointments.forEach(app => {
+        appointmentsMap.set(`${app.day}-${app.time}`, app);
+    });
+
+    if (recurring === 'daily') {
+        const appointmentsToAdd: Appointment[] = [];
+        DAYS.forEach(d => {
+            if (workingDays[d as keyof typeof workingDays] && availability[`${d}-${time}`] && !appointmentsMap.has(`${d}-${time}`)) {
+                appointmentsToAdd.push({ day: d, time, patientName, recurring: 'daily' });
+            }
+        });
+        setAppointments(prev => [...prev, ...appointmentsToAdd]);
+    } else {
+        const newAppointment: Appointment = { day, time, patientName };
+        if (recurring !== 'none') {
+            newAppointment.recurring = recurring as 'weekly' | 'monthly';
+        }
+        setAppointments(prev => [...prev, newAppointment]);
+    }
+  }, [workingDays, availability, appointments]);
+
+  const handleCancelAppointment = useCallback((day: string, time: string) => {
+    setAppointments(prev => prev.filter(app => !(app.day === day && app.time === time)));
+  }, []);
+  
+  const handleCancelAppointmentSeries = useCallback((appointmentToCancel: Appointment) => {
+    const { patientName, time, recurring, day } = appointmentToCancel;
+    if (!recurring) return;
+
+    setAppointments(prev => prev.filter(app => {
+        // If it's not the same patient or not the same recurring type, keep it.
+        if (app.patientName !== patientName || app.recurring !== recurring) {
+            return true;
+        }
+        
+        // At this point, we have a recurring appointment for the correct patient.
+        // Now, we need to decide if it's part of the series to be cancelled.
+        switch (recurring) {
+            case 'daily':
+                // For a daily series, the defining characteristic is the time slot.
+                return app.time !== time;
+            case 'weekly':
+                // For a weekly series, it's the day of the week and the time slot.
+                return !(app.day === day && app.time === time);
+            case 'monthly':
+                 // For a monthly series, without full dates, we assume it's about the time slot.
+                 // All monthly appointments for this patient at this time will be removed.
+                return app.time !== time;
+            default:
+                // Should not happen, but as a safeguard, keep the appointment.
+                return true;
+        }
+    }));
+  }, []);
+
+  const handleEditAppointment = useCallback((day: string, time: string, newPatientName: string) => {
+    setAppointments(prev => prev.map(app => 
+        app.day === day && app.time === time 
+        ? { ...app, patientName: newPatientName } 
+        : app
+    ));
+  }, []);
+  
+  const handleLogFeedback = useCallback((patientName: string) => {
+    const ratingStr = window.prompt(`Enter rating (1-5) for ${patientName}:`);
+    if (ratingStr === null) return;
+    
+    const rating = parseInt(ratingStr, 10);
+    if (isNaN(rating) || rating < 1 || rating > 5) {
+      window.alert("Invalid rating. Please enter a number between 1 and 5.");
+      return;
+    }
+
+    const comments = window.prompt(`Enter comments for ${patientName}:`) || '';
+
+    const newFeedback: Feedback = {
+        patientName,
+        rating,
+        comments,
+        date: new Date().toISOString()
+    };
+    
+    setFeedback(prev => [newFeedback, ...prev]);
+    alert("Feedback logged successfully!");
+  }, []);
+  
+  const handleAvailabilityChange = useCallback((day: string, time: string) => {
+    const key = `${day}-${time}`;
+    setAvailability(prev => ({...prev, [key]: !prev[key]}));
+  }, []);
+  
+  const handleWorkingDayChange = useCallback((day: string) => {
+    setWorkingDays(prev => ({...prev, [day]: !prev[day as keyof typeof prev]}));
+  }, []);
+
+  const handleAddTask = useCallback((task: Omit<Task, 'id' | 'status'>) => {
+    const newTask: Task = {
+        ...task,
+        id: `task-${Date.now()}`,
+        status: 'To Do',
+    };
+    setTasks(prev => [newTask, ...prev]);
+  }, []);
+
+  const handleUpdateTaskStatus = useCallback((taskId: string, newStatus: 'To Do' | 'In Progress' | 'Completed') => {
+    setTasks(prev => prev.map(task => 
+        task.id === taskId ? { ...task, status: newStatus } : task
+    ));
+  }, []);
+
+
+  const TabButton = ({ view, label, icon }: { view: 'copilot' | 'scheduler' | 'admin', label: string, icon: React.ReactNode }) => (
+    <button
+      onClick={() => setActiveView(view)}
+      className={`flex items-center px-1 py-4 text-sm font-medium border-b-2 transition-colors duration-200
+        ${activeView === view
+          ? 'border-blue-500 text-blue-400'
+          : 'border-transparent text-gray-400 hover:text-gray-200 hover:border-gray-500'
+        }`}
+    >
+      {icon}
+      <span className="ml-3">{label}</span>
+    </button>
+  );
+
+  if (!isLoggedIn) {
+    return (
+        <div className="min-h-screen bg-gradient-to-br from-slate-900 via-gray-900 to-blue-900 font-sans text-gray-300">
+            <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-12">
+                <div className="text-center mb-12">
+                    <div className="flex items-center justify-center space-x-3">
+                      <StethoscopeIcon className="h-10 w-10 text-teal-400" />
+                      <h1 className="text-4xl sm:text-5xl font-bold text-white tracking-tight">
+                        IHDIRV AI
+                      </h1>
+                    </div>
+                    <p className="mt-4 text-lg text-gray-400">The smart assistant for modern clinics.</p>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-12 items-center">
+                    <LandingPage />
+                    <Auth onLogin={handleLogin} onRegister={handleRegister} />
+                </div>
+            </div>
+             <footer className="text-center py-4 text-gray-500 text-sm">
+                <p>&copy; {new Date().getFullYear()} IHDIRV AI. All rights reserved.</p>
+            </footer>
+        </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-900 font-sans text-gray-300">
+      <Header isLoggedIn={isLoggedIn} onLogout={handleLogout} />
+      <main className="container mx-auto p-4 sm:p-6 lg:p-8">
+        
+        <div className="mb-8 border-b border-gray-700">
+          <nav className="-mb-px flex space-x-8" aria-label="Tabs">
+            <TabButton
+              view="copilot"
+              label="AI Co-Pilot"
+              icon={<StethoscopeIcon className="h-5 w-5" />}
+            />
+            <TabButton
+              view="scheduler"
+              label="Scheduler"
+              icon={<CalendarIcon className="h-5 w-5" />}
+            />
+            <TabButton
+              view="admin"
+              label="Admin Portal"
+              icon={<CogIcon className="h-5 w-5" />}
+            />
+          </nav>
+        </div>
+
+        {activeView === 'copilot' && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 items-start">
+            <div className="lg:sticky lg:top-28 flex flex-col gap-8">
+              <PatientDemographics patient={currentPatient} onSave={handleSavePatient} />
+              <ConversationInput 
+                onGenerate={handleGenerate}
+                isLoading={isLoading}
+                language={language}
+                onLanguageChange={setLanguage} 
+              />
+            </div>
+            <div className="min-h-[500px] lg:min-h-0 lg:h-auto">
+              <OutputDisplay 
+                content={generatedContent} 
+                isLoading={isLoading} 
+                error={error}
+                patient={currentPatient}
+              />
+            </div>
+          </div>
+        )}
+        
+        {activeView === 'scheduler' && (
+           <Scheduler 
+              appointments={appointments} 
+              onBookAppointment={handleBookAppointment}
+              onCancelAppointment={handleCancelAppointment}
+              onCancelAppointmentSeries={handleCancelAppointmentSeries}
+              onEditAppointment={handleEditAppointment}
+              onLogFeedback={handleLogFeedback} 
+              availability={availability}
+              workingDays={workingDays}
+              startTime={startTime}
+              endTime={endTime}
+              days={DAYS}
+              allTimeSlots={ALL_TIME_SLOTS}
+            />
+        )}
+        
+        {activeView === 'admin' && (
+          <AdminPortal
+            patients={allPatients}
+            feedback={feedback}
+            availability={availability}
+            workingDays={workingDays}
+            startTime={startTime}
+            endTime={endTime}
+            days={DAYS}
+            allTimeSlots={ALL_TIME_SLOTS}
+            onAvailabilityChange={handleAvailabilityChange}
+            onWorkingDayChange={handleWorkingDayChange}
+            onStartTimeChange={setStartTime}
+            onEndTimeChange={setEndTime}
+            onSavePatient={handleSavePatient}
+            tasks={tasks}
+            onAddTask={handleAddTask}
+            onUpdateTaskStatus={handleUpdateTaskStatus}
+          />
+        )}
+      </main>
+      <footer className="text-center py-4 text-gray-400 text-sm">
+        <p>&copy; {new Date().getFullYear()} IHDIRV AI. All rights reserved.</p>
+      </footer>
+    </div>
+  );
+}
+
+export default App;
